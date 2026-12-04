@@ -5,7 +5,7 @@ Orchestration layer — all business logic lives in services/, all rendering
 helpers live in ui/, configuration in config.py.
 
 v1.5 additions wired here:
-  - Two-level cache (exact + semantic) before any pipeline work
+  - Exact-query cache for ordinary answers; A/B runs always recompute
   - Output guardrail (hallucination check) after generation
   - Langfuse tracing around all LLM calls
   - Async RAGAS evaluation after each subquery answer
@@ -75,12 +75,12 @@ with st.spinner("Loading models and connections..."):
 # ── Tracer (opt-in Langfuse, no-op if unconfigured) ──────────────────────────
 tracer = get_tracer()
 
-# ── Embedding function (used by semantic cache) ───────────────────────────────
+# ── Embedding function (used by guardrails and retrieval) ────────────────────
 def _embed_query(text: str) -> list[float]:
     """Embed a single string using the cached HF embedding model."""
     return vectorstore.embeddings.embed_query(text)
 
-# ── Qdrant raw client (used by semantic cache) ────────────────────────────────
+# ── Qdrant raw client (available to the cache service) ──────────────────────
 _qdrant_client = vectorstore.client
 
 
@@ -158,7 +158,12 @@ if st.button("Ask", type="primary") and query.strip():
         trace_id = getattr(trace, "trace_id", None) if trace else None
 
         # ── Level 1 & 2: Cache check ──────────────────────────────────────
-        cache_result: CacheResult | None = check_cache(query, _embed_query, _qdrant_client)
+        # A/B runs must execute both retrieval paths, even for repeated queries.
+        cache_enabled = not ab_testing and use_decomposition and USE_HYBRID_SEARCH
+        cache_result: CacheResult | None = (
+            check_cache(query, _embed_query, _qdrant_client, active_prompt_version)
+            if cache_enabled else None
+        )
 
         if cache_result is not None:
             render_cache_badge(cache_result.hit_type, cache_result.similarity)
@@ -423,14 +428,15 @@ if st.button("Ask", type="primary") and query.strip():
 
                 combined_answer = "\n\n---\n\n".join(full_answer_parts)
                 combined_sources = "\n\n".join(full_sources_text_parts)
-                store_in_cache(
-                    query=query,
-                    answer=combined_answer,
-                    sources_text=combined_sources,
-                    prompt_version=active_prompt_version,
-                    embedding_fn=_embed_query,
-                    qdrant_client=_qdrant_client,
-                )
+                if cache_enabled:
+                    store_in_cache(
+                        query=query,
+                        answer=combined_answer,
+                        sources_text=combined_sources,
+                        prompt_version=active_prompt_version,
+                        embedding_fn=_embed_query,
+                        qdrant_client=_qdrant_client,
+                    )
 
                 elapsed = time.time() - start_time
                 st.caption(f"Completed in {elapsed:.2f}s")

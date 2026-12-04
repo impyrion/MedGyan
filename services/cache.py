@@ -7,11 +7,11 @@ Two-level caching:
   Level 2: Semantic cache via Qdrant query_cache collection.
             Embeds the query → cosine similarity check → threshold 0.92.
 
-Both levels gracefully degrade: if credentials are absent the cache is
-simply skipped and the full pipeline runs as normal.
+Only exact-match answers are reused. Semantic answer reuse is disabled because
+different medical questions can have similar embeddings but different answers.
 
 Public API:
-    check_cache(query, embedding_fn, qdrant_client) -> CacheResult | None
+    check_cache(query, embedding_fn, qdrant_client, prompt_version) -> CacheResult | None
     store_in_cache(query, answer, sources_text, prompt_version, embedding_fn, qdrant_client)
     clear_cache(qdrant_client)
 """
@@ -42,8 +42,9 @@ def _normalize(query: str) -> str:
     return " ".join(query.lower().strip().split())
 
 
-def _query_key(query: str) -> str:
-    return "qamed:" + hashlib.sha256(_normalize(query).encode()).hexdigest()
+def _query_key(query: str, prompt_version: str | None = None) -> str:
+    identity = json.dumps([_normalize(query), prompt_version], separators=(",", ":"))
+    return "qamed:" + hashlib.sha256(identity.encode()).hexdigest()
 
 
 # ── Result container ──────────────────────────────────────────────────────────
@@ -73,12 +74,12 @@ def _get_redis():
         return None
 
 
-def _exact_cache_get(query: str) -> CacheResult | None:
+def _exact_cache_get(query: str, prompt_version: str | None) -> CacheResult | None:
     r = _get_redis()
     if r is None:
         return None
     try:
-        raw = r.get(_query_key(query))
+        raw = r.get(_query_key(query, prompt_version))
         if raw:
             data = json.loads(raw)
             return CacheResult(
@@ -103,7 +104,7 @@ def _exact_cache_set(query: str, answer: str, sources_text: str, prompt_version:
             "prompt_version": prompt_version,
             "cached_at": time.time(),
         })
-        r.setex(_query_key(query), CACHE_TTL_SECONDS, payload)
+        r.setex(_query_key(query, prompt_version), CACHE_TTL_SECONDS, payload)
     except Exception as exc:
         logger.warning("Exact cache write error: %s", exc)
 
@@ -192,23 +193,19 @@ def check_cache(
     query: str,
     embedding_fn: Callable[[str], list[float]],
     qdrant_client,
+    prompt_version: str | None = None,
 ) -> CacheResult | None:
     """
-    Check both cache levels in order.
-    Returns CacheResult on hit, None on miss.
+    Return only an exact answer for this query and prompt version.
 
     Args:
         query:         Raw user query string.
         embedding_fn:  Callable that takes a string and returns a float list.
         qdrant_client: Initialized Qdrant client (used for semantic cache).
     """
-    # Level 1: exact match
-    result = _exact_cache_get(query)
-    if result:
-        return result
-
-    # Level 2: semantic match
-    result = _semantic_cache_get(query, embedding_fn, qdrant_client)
+    result = _exact_cache_get(query, prompt_version)
+    if result and result.answer.strip().casefold().startswith("not found in provided sources"):
+        return None
     return result
 
 
@@ -221,11 +218,11 @@ def store_in_cache(
     qdrant_client,
 ):
     """
-    Store the answer in both cache levels.
-    Safe to call unconditionally — will no-op if credentials are absent.
+    Store a successful answer by exact query and prompt version only.
     """
+    if not answer.strip() or answer.strip().casefold().startswith("not found in provided sources"):
+        return
     _exact_cache_set(query, answer, sources_text, prompt_version)
-    _semantic_cache_set(query, answer, sources_text, prompt_version, embedding_fn, qdrant_client)
 
 
 def clear_cache(qdrant_client=None):
