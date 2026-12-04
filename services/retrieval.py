@@ -14,6 +14,8 @@ from transformers import AutoTokenizer
 import pysbd
 from rank_bm25 import BM25Okapi
 from langchain_core.documents import Document
+from pathlib import Path
+import logging
 
 from config import (
     QDRANT_URL,
@@ -24,6 +26,8 @@ from config import (
     DOC_STORE_PATH
 )
 from data.doc_store import DocumentStore
+
+logger = logging.getLogger(__name__)
 
 SENTENCE_SEGMENTER = pysbd.Segmenter(language="en", clean=False)
 try:
@@ -61,12 +65,23 @@ def load_models_and_clients():
         embedding=embedding_model,
     )
     
-    doc_store = DocumentStore(DOC_STORE_PATH)
+    doc_store = load_document_store(DOC_STORE_PATH)
 
     # Build BM25 index at startup (always loaded for A/B testing)
     bm25_index, bm25_corpus = build_bm25_index(qdrant_client, COLLECTION_NAME)
 
     return groq_client, vectorstore, reranker, doc_store, bm25_index, bm25_corpus
+
+
+def load_document_store(db_path: str):
+    """Use parent sections when the private SQLite store is available."""
+    path = Path(db_path)
+    if path.is_file():
+        with path.open("rb") as handle:
+            if handle.read(64).startswith(b"version https://git-lfs.github.com/spec/v1"):
+                logger.warning("Parent document store is a Git LFS pointer; using retrieved Qdrant passages.")
+                return None
+    return DocumentStore(db_path)
 
 
 # ── Hybrid Retrieval (BM25 + RRF) ────────────────────────────────────────────
@@ -196,12 +211,12 @@ def truncate_parent(parent_text: str, leaf_offset: int, leaf_length: int, max_to
             
     return " ".join(sentences) if sentences else ""
 
-def expand_to_parents(leaf_docs: list, doc_store: DocumentStore, max_tokens: int = 3000) -> list:
+def expand_to_parents(leaf_docs: list, doc_store: DocumentStore | None, max_tokens: int = 3000) -> list:
     """Expand retrieved leaf chunks to their parent sections.
     
     Returns list of parent section dicts with full text (truncated if necessary).
     """
-    if not leaf_docs:
+    if not leaf_docs or doc_store is None:
         return []
         
     expanded = []
