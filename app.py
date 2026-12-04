@@ -38,8 +38,8 @@ from ui.components import (
 
 
 # ── Page Config ───────────────────────────────────────────────────────────────
-st.set_page_config(page_title="QAMed — Medical Assistant", layout="wide")
-st.title("QAMed — Medical RAG Assistant")
+st.set_page_config(page_title="MedGyan, a medical AI assistant", layout="wide")
+st.title("MedGyan, a medical AI assistant")
 st.caption("Streamed answers grounded in MBBS textbook chunks.")
 
 # ── Session State Init ────────────────────────────────────────────────────────

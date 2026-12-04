@@ -10,13 +10,29 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
+
+def _secret(name: str, section: str | None = None, field: str | None = None):
+    """Read environment or Streamlit Cloud secrets without exposing values."""
+    value = os.getenv(name)
+    if value and value.strip():
+        return value.strip()
+    try:
+        import streamlit as st
+        secrets = st.secrets
+        value = secrets.get(name)
+        if not value and section:
+            value = secrets.get(section, {}).get(field or name)
+        return str(value).strip() if value else None
+    except (FileNotFoundError, KeyError):
+        return None
+
 # ── Qdrant ────────────────────────────────────────────────────────────────────
-QDRANT_URL = os.getenv("QDRANT_URL")
-QDRANT_API_KEY = os.getenv("QDRANT_API_KEY")
+QDRANT_URL = _secret("QDRANT_URL", "qdrant", "url")
+QDRANT_API_KEY = _secret("QDRANT_API_KEY", "qdrant", "api_key")
 COLLECTION_NAME = os.getenv("QDRANT_COLLECTION", "medical_documents")
 
 # ── Groq LLM ─────────────────────────────────────────────────────────────────
-GROQ_API_KEY = os.getenv("GROQ_API_KEY")
+GROQ_API_KEY = _secret("GROQ_API_KEY", "groq", "api_key")
 GROQ_MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")
 
 # ── Embeddings ────────────────────────────────────────────────────────────────
